@@ -1,53 +1,130 @@
+function _to_binary_vec(v::AbstractVector, seqs::String)
+    n = length(v)
+    out = Vector{Int}(undef, n)
+    if seqs == "poincare"
+        @inbounds for i in 1:n
+            out[i] = iszero(v[i]) ? 1 : 0
+        end
+    else
+        @inbounds for i in 1:n
+            out[i] = iszero(v[i]) ? 0 : 1
+        end
+    end
+    return out
+end
+
+function _extract_rqa_segments(
+    mat::AbstractMatrix,
+    is_cross::Bool,
+    w_idx::Int,
+    direction::Symbol,
+    theiler::Int
+)
+    if direction == :diagonal
+        return [vec(LinearAlgebra.diag(mat, w_idx))]
+    elseif direction == :vertical
+        n_rows, n_cols = size(mat)
+        if !is_cross && n_rows == n_cols && theiler > 0
+            segs = Vector{Vector{eltype(mat)}}()
+            if w_idx - theiler >= 1
+                push!(segs, vec(mat[1:(w_idx - theiler), w_idx]))
+            end
+            if w_idx + theiler <= n_rows
+                push!(segs, vec(mat[(w_idx + theiler):n_rows, w_idx]))
+            end
+            return segs
+        else
+            return [vec(mat[:, w_idx])]
+        end
+    else
+        error("Unsupported direction '$direction'. Choose :diagonal or :vertical.")
+    end
+end
+
+function _resolve_markov_params(markov_params, active_seqs::Vector{Vector{Int}}, seqs::String)
+    if markov_params === nothing
+        return AnalyticComb.estimate_markov_params(active_seqs; laplace=1.0)
+    elseif markov_params isa NamedTuple
+        p00 = Float64(markov_params.p00)
+        p01 = Float64(markov_params.p01)
+        p10 = Float64(markov_params.p10)
+        p11 = Float64(markov_params.p11)
+        if seqs == "poincare"
+            return (p00 = p11, p01 = p10, p10 = p01, p11 = p00)
+        end
+        return (p00 = p00, p01 = p01, p10 = p10, p11 = p11)
+    else
+        p00, p01, p10, p11 = Float64.(markov_params[1:4])
+        if seqs == "poincare"
+            return (p00 = p11, p01 = p10, p10 = p01, p11 = p00)
+        end
+        return (p00 = p00, p01 = p01, p10 = p10, p11 = p11)
+    end
+end
+
 """
-    rec_matrix_motifs(rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix};
-                      seqs="recurrences", window_range=collect(1:6), n_motifs=2, verbose=false)
+    rec_matrix_motifs(rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix,AbstractMatrix};
+                      seqs="recurrences", window_range=collect(1:6), n_motifs=2,
+                      null_model::Symbol=:iid, markov_params=nothing, verbose=false)
 
 Returns set of probabilities associated with consecutive runs in off-diagonals.
 
-Argument `seqs` sets the type of consecutive sequences: either 'double' (recurrences and non-recurrences), 
-'recurrences' or 'poincare' (non-recurrences).  The diagonals given by `window_range` argument are considered,
-along with n_motifs for each diagonal.  See `AnalyticComb.weighted_bin_runs_prob` for definition of symbolic construction.  
-    
+Argument `seqs` sets the type of consecutive sequences: either `'double'` (recurrences and non-recurrences),
+`'recurrences'`, or `'poincare'` (non-recurrences). The diagonals given by `window_range` are considered,
+along with `n_motifs` for each diagonal.
+
+- `null_model=:iid` (default): uses `AnalyticComb.weighted_bin_runs_pval` with Bernoulli rate `p = RR`.
+- `null_model=:markov`: uses `AnalyticComb.markov_bin_runs_pval` calibrated to 1st-order Markov transition
+  probabilities (estimated from `rec_matrix` or supplied via `markov_params`).
 """
 function rec_matrix_motifs(
-    rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix};
-    seqs="recurrences", window_range=collect(1:6), n_motifs=2, verbose::Bool=false)
+    rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix,AbstractMatrix};
+    seqs="recurrences", window_range=collect(1:6), n_motifs=2,
+    null_model::Symbol=:iid, markov_params=nothing, verbose::Bool=false)
 
     if seqs ∉ ["double","recurrences","poincare"]
         println("'seqs' must be either 'double', 'recurrences' or 'poincare'")
         return(NaN)
     end 
+    null_model in (:iid, :markov) || error("'null_model' must be :iid or :markov")
 
-    mat_len = size(rec_matrix,1)
+    mat = Matrix(rec_matrix)
+    mat_len = size(mat, 1)
     
     if mat_len < window_range[end]
         println("Largest range in 'window_range' must be smaller than matrix length")
         return(NaN)
     end 
     
-    
-    probs = []#Vector{Union{Missing,Float64}}[]
-    motifs_inds_duration = []#Vector{Union{Missing,{Tuple{Int64, Int64}}}}[]
+    probs = []
+    motifs_inds_duration = []
 
-    # p and q values
-    p = RecurrenceAnalysis.recurrencerate(rec_matrix)
-    q = 1-p
+    p = rec_matrix isa AbstractMatrix && !(rec_matrix isa RecurrenceMatrix || rec_matrix isa CrossRecurrenceMatrix || rec_matrix isa JointRecurrenceMatrix) ?
+        Float64(mean(!iszero, mat)) :
+        Float64(RecurrenceAnalysis.recurrencerate(rec_matrix))
+    q = 1.0 - p
     if verbose
-        println("\n RR is: ",p)
-        println("P and Q are: ",p," and ",q)
+        println("\n RR is: ", p)
+        println("P and Q are: ", p, " and ", q)
+    end
+
+    mkv = nothing
+    if null_model == :markov
+        all_active = [_to_binary_vec(LinearAlgebra.diag(mat, i), seqs) for i in window_range]
+        mkv = _resolve_markov_params(markov_params, all_active, seqs)
     end
 
     for i in window_range
-        # add Try catch to entire loop over window
         try
             cur_len = mat_len - i
-            col_counts = StatsBase.rle(LinearAlgebra.diag(Matrix(rec_matrix),i))
-            zipped_tups = collect(zip(col_counts[2],col_counts[1]))
+            diag_vec = LinearAlgebra.diag(mat, i)
+            col_counts = StatsBase.rle(diag_vec)
+            zipped_tups = collect(zip(col_counts[2], col_counts[1]))
             
             if seqs == "recurrences"
-                zipped_tups = filter(x -> x[2] == 1, zipped_tups) # RECURRENCES: Tuples in which the 2nd value is 1 
+                zipped_tups = filter(x -> x[2] == 1, zipped_tups)
             elseif seqs == "poincare"
-                zipped_tups = filter(x -> x[2] == 0, zipped_tups) # POINCARE TIMES: Tuples in which the 2nd value is 0 
+                zipped_tups = filter(x -> x[2] == 0, zipped_tups)
             end
 
             if verbose
@@ -63,20 +140,31 @@ function rec_matrix_motifs(
 
             if verbose
                 println("\n Diagonal largest sequences sizes and current total length are")
-                print(max_vals," and ", cur_len)
+                print(max_vals, " and ", cur_len)
             end
+
             p_eff, q_eff = seqs == "poincare" ? (q, p) : (p, q)
-            cur_probs = map(x -> AnalyticComb.weighted_bin_runs_pval(p_eff, q_eff, x, cur_len), max_vals)
+            cur_probs = if null_model == :iid
+                map(x -> AnalyticComb.weighted_bin_runs_pval(p_eff, q_eff, x, cur_len), max_vals)
+            else
+                if seqs == "double"
+                    map(max_vals) do x
+                        z_tay = AnalyticComb.TaylorSeries.Taylor1(Float64, cur_len)
+                        gf = AnalyticComb.markov_bin_runs_bgf(mkv.p00, mkv.p01, mkv.p10, mkv.p11, x, z_tay, 0.0; mode="double_count_ge")
+                        clamp(1.0 - Float64(AnalyticComb.TaylorSeries.getcoeff(gf, cur_len)), 0.0, 1.0)
+                    end
+                else
+                    map(x -> AnalyticComb.markov_bin_runs_pval(mkv.p00, mkv.p01, mkv.p10, mkv.p11, x, cur_len), max_vals)
+                end
+            end
+
             if verbose
                 println("\n Probabilities:")
                 print(cur_probs)
             end
-            push!(probs,cur_probs)
+            push!(probs, cur_probs)
 
-
-            # Sum counts (stored in col_counts[2]) of sequences appearing before current sequence col_counts[2][max_val_inds[x] - 1] 
-            # to obtain position of current sequence  in original diagonal
-            cur_inds = map(x -> sum(col_counts[2][1:(max_vals_inds[x]-1)]) + 1,1:n_motifs)             
+            cur_inds = map(x -> sum(col_counts[2][1:(max_vals_inds[x]-1)]) + 1, 1:n_motifs)             
             zipped_motifs_inds_duration = collect(zip(cur_inds, max_vals))
             push!(motifs_inds_duration, zipped_motifs_inds_duration)
                     
@@ -84,60 +172,81 @@ function rec_matrix_motifs(
             if verbose
                 println("\n Check if sequence has zero occurences or n_motifs is larger than the number of motifs in diagonal")
             end
-            push!(probs,missing)
-            push!(motifs_inds_duration,missing)  
+            push!(probs, missing)
+            push!(motifs_inds_duration, missing)  
         end
     end
     
-    dict_keys = ["Window","Probs","Motifs starts and duration"]
+    dict_keys = ["Window", "Probs", "Motifs starts and duration"]
 
-    Dict(zip(dict_keys,
-        [window_range, # Window
-        probs,  # Probs
-        motifs_inds_duration])) #Motif starts   
-
+    return Dict(zip(dict_keys,
+        [window_range,
+         probs,
+         motifs_inds_duration]))
 end
 
 
 """
-    rqa_moments_test(rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix};
-                     lmin::Int=2, window_range=collect(1:6), seqs="recurrences", metric="determinism")
+    rqa_moments_test(rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix,AbstractMatrix};
+                     lmin::Int=2, window_range=nothing, seqs="recurrences", metric="determinism",
+                     null_model::Symbol=:iid, direction::Symbol=:diagonal,
+                     markov_params=nothing, theiler::Int=1)
 
-Perform analytical hypothesis testing on Recurrence Quantification Analysis (RQA) diagonal statistics
-using exact moments (`mean`, `var`, `std`) derived from Bivariate Generating Functions (BGFs) via `AnalyticComb.weighted_bin_runs_moments`.
+Perform analytical hypothesis testing on Recurrence Quantification Analysis (RQA) diagonal
+(`direction=:diagonal`, e.g. Determinism `DET`) or vertical (`direction=:vertical`, e.g. Laminarity `LAM`
+and Trapping Time `TT`) statistics using exact moments (`mean`, `var`, `std`) derived from
+Bivariate Generating Functions (BGFs) in `AnalyticComb.jl`.
 
 # Arguments
-- `rec_matrix`: A `RecurrenceMatrix`, `CrossRecurrenceMatrix`, or `JointRecurrenceMatrix`.
+- `rec_matrix`: A `RecurrenceMatrix`, `CrossRecurrenceMatrix`, `JointRecurrenceMatrix`, or binary `AbstractMatrix`.
 - `lmin::Int=2`: Minimum run length threshold ``l_{\\min}`` (standard RQA default is 2).
-- `window_range=collect(1:6)`: Off-diagonal window indices to evaluate.
+- `window_range=nothing`: Off-diagonal lags (`direction=:diagonal`, defaults to `1:6`) or column indices
+  (`direction=:vertical`, defaults to `1:size(rec_matrix, 2)`).
 - `seqs="recurrences"`: Sequence type (`"recurrences"` for 1-runs, `"poincare"` for 0-runs, or `"double"` for both).
 - `metric="determinism"`:
-  - `"determinism"` (or `"length_ge"`): Tests the total number of points in runs of length ``\\ge l_{\\min}`` (the numerator of RQA Determinism ``DET``).
-  - `"motif_count"` (or `"count_ge"`): Tests the number of distinct diagonal lines (runs) of length ``\\ge l_{\\min}``.
-  - `"exact_length"` (or `"count_eq"`): Tests the count of diagonal lines of exact length ``l_{\\min}`` (line-length histogram ``P(l_{\\min})``).
+  - `"determinism"` (or `"length_ge"`): Total number of points in runs of length ``\\ge l_{\\min}`` (numerator of `DET` or `LAM`).
+  - `"motif_count"` (or `"count_ge"`): Number of distinct runs/lines of length ``\\ge l_{\\min}``.
+  - `"exact_length"` (or `"count_eq"`): Count of lines of exact length ``l_{\\min}`` (line-length histogram ``P(l_{\\min})``).
+- `null_model::Symbol=:iid`: `:iid` (Bernoulli trials with ``p = RR``) or `:markov` (1st-order Markov chain
+  calibrated on the recurrence segments or supplied via `markov_params`).
+- `direction::Symbol=:diagonal`: `:diagonal` (lag off-diagonals) or `:vertical` (columns, with Theiler exclusion
+  `theiler` around the main diagonal for square non-cross recurrence matrices).
+- `markov_params=nothing`: Optional `(p00, p01, p10, p11)` NamedTuple or Tuple calibrated on external reference noise.
+- `theiler::Int=1`: Main-diagonal exclusion half-width for `direction=:vertical` on square matrices.
 
 # Returns
-A `Dict{String, Any}` containing:
-- `"Window"`: Evaluated `window_range`
-- `"Observed"`: Vector of observed statistics per diagonal
-- `"Expected"`: Vector of exact analytical means ``\\mu_i`` per diagonal
-- `"Std"`: Vector of exact analytical standard deviations ``\\sigma_i`` per diagonal
-- `"ZScores"`: Vector of standardized ``Z``-scores per diagonal
-- `"PValues"`: Vector of one-sided upper-tail normal ``p``-values per diagonal
-- `"Global"`: A `NamedTuple` `(observed, expected, var, std, z_score, p_value, p_value_twosided, chebyshev_bound, det_observed, det_expected)`
-  aggregating across all diagonals in `window_range`.
+A `Dict{String, Any}` containing `"Window"`, `"Observed"`, `"Expected"`, `"Std"`, `"ZScores"`, `"PValues"`,
+`"Global"`, `"NullModel"`, `"Direction"`, and `"MarkovParams"`.
 """
 function rqa_moments_test(
-    rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix};
-    lmin::Int=2, window_range=collect(1:6), seqs="recurrences", metric="determinism")
+    rec_matrix::Union{RecurrenceMatrix,CrossRecurrenceMatrix,JointRecurrenceMatrix,AbstractMatrix};
+    lmin::Int=2, window_range=nothing, seqs="recurrences", metric="determinism",
+    null_model::Symbol=:iid, direction::Symbol=:diagonal,
+    markov_params=nothing, theiler::Int=1)
 
     if seqs ∉ ["double", "recurrences", "poincare"]
         error("'seqs' must be either 'double', 'recurrences' or 'poincare'")
     end
+    null_model in (:iid, :markov) || error("'null_model' must be :iid or :markov")
+    direction in (:diagonal, :vertical) || error("'direction' must be :diagonal or :vertical")
 
-    mat_len = size(rec_matrix, 1)
-    if mat_len - maximum(window_range) < lmin
-        error("Diagonal length (mat_len - maximum(window_range)) must be at least lmin ($lmin)")
+    mat = Matrix(rec_matrix)
+    n_rows, n_cols = size(mat)
+    is_cross = rec_matrix isa CrossRecurrenceMatrix
+
+    win_range_eff = if window_range === nothing
+        direction == :vertical ? collect(1:n_cols) : collect(1:6)
+    else
+        collect(window_range)
+    end
+    isempty(win_range_eff) && error("window_range cannot be empty")
+
+    if direction == :diagonal
+        max_diag = min(n_rows, n_cols) - lmin
+        maximum(win_range_eff) <= max_diag || error("Diagonal length must be at least lmin ($lmin)")
+    else
+        (1 <= minimum(win_range_eff) && maximum(win_range_eff) <= n_cols) ||
+            error("Vertical column indices must lie within 1:$n_cols")
     end
 
     bgf_mode = if metric in ("determinism", "length_ge")
@@ -150,11 +259,26 @@ function rqa_moments_test(
         error("Unsupported metric '$metric'. Choose 'determinism', 'motif_count', or 'exact_length'.")
     end
 
-    p = Float64(RecurrenceAnalysis.recurrencerate(rec_matrix))
+    p = rec_matrix isa AbstractMatrix && !(rec_matrix isa RecurrenceMatrix || rec_matrix isa CrossRecurrenceMatrix || rec_matrix isa JointRecurrenceMatrix) ?
+        Float64(mean(!iszero, mat)) :
+        Float64(RecurrenceAnalysis.recurrencerate(rec_matrix))
     q = 1.0 - p
     p_eff, q_eff = seqs == "poincare" ? (q, p) : (p, q)
 
-    mat = Matrix(rec_matrix)
+    segments_by_win = Vector{Vector{Vector{Int}}}(undef, length(win_range_eff))
+    all_active_segs = Vector{Vector{Int}}()
+    for (idx, w_idx) in enumerate(win_range_eff)
+        raw_segs = _extract_rqa_segments(mat, is_cross, w_idx, direction, theiler)
+        bin_segs = [_to_binary_vec(s, seqs) for s in raw_segs if !isempty(s)]
+        segments_by_win[idx] = bin_segs
+        append!(all_active_segs, bin_segs)
+    end
+
+    mkv = nothing
+    if null_model == :markov
+        mkv = _resolve_markov_params(markov_params, all_active_segs, seqs)
+    end
+
     obs_vec = Float64[]
     exp_vec = Float64[]
     var_vec = Float64[]
@@ -164,40 +288,62 @@ function rqa_moments_test(
 
     total_active_points = 0
     total_expected_active = 0.0
+    p_active_null = if seqs == "double"
+        1.0
+    elseif null_model == :markov
+        denom = mkv.p01 + mkv.p10
+        denom > 0 ? mkv.p01 / denom : p_eff
+    else
+        p_eff
+    end
 
-    for i in window_range
-        cur_len = mat_len - i
-        diag_vec = LinearAlgebra.diag(mat, i)
-        vals, lens = StatsBase.rle(diag_vec)
+    for (idx, w_idx) in enumerate(win_range_eff)
+        segs = segments_by_win[idx]
+        obs_w = 0.0
+        exp_w = 0.0
+        var_w = 0.0
 
-        if seqs == "recurrences"
-            run_lens = [lens[k] for k in eachindex(vals) if vals[k] == 1]
-            total_active_points += count(==(1), diag_vec)
-        elseif seqs == "poincare"
-            run_lens = [lens[k] for k in eachindex(vals) if vals[k] == 0]
-            total_active_points += count(==(0), diag_vec)
-        else # "double"
-            run_lens = lens
-            total_active_points += cur_len
+        for bseg in segs
+            seg_len = length(bseg)
+            if seqs == "double"
+                total_active_points += seg_len
+            else
+                total_active_points += count(==(1), bseg)
+            end
+            total_expected_active += seg_len * p_active_null
+
+            seg_len < lmin && continue
+
+            vals, lens = StatsBase.rle(bseg)
+            run_lens = seqs == "double" ? lens : [lens[k] for k in eachindex(vals) if vals[k] == 1]
+
+            obs_seg = if bgf_mode == "length_ge"
+                Float64(sum(r for r in run_lens if r >= lmin; init=0))
+            elseif bgf_mode in ("count_ge", "double_count_ge")
+                Float64(count(r -> r >= lmin, run_lens))
+            else
+                Float64(count(r -> r == lmin, run_lens))
+            end
+
+            mom = if null_model == :iid
+                AnalyticComb.weighted_bin_runs_moments(p_eff, q_eff, lmin, seg_len; mode=bgf_mode)
+            else
+                AnalyticComb.markov_bin_runs_moments(mkv.p00, mkv.p01, mkv.p10, mkv.p11, lmin, seg_len; mode=bgf_mode)
+            end
+
+            obs_w += obs_seg
+            exp_w += mom.mean
+            var_w += mom.var
         end
-        total_expected_active += cur_len * (seqs == "double" ? 1.0 : p_eff)
 
-        obs_val = if bgf_mode == "length_ge"
-            Float64(sum(r for r in run_lens if r >= lmin; init=0))
-        elseif bgf_mode in ("count_ge", "double_count_ge")
-            Float64(count(r -> r >= lmin, run_lens))
-        else # "count_eq"
-            Float64(count(r -> r == lmin, run_lens))
-        end
-
-        mom = AnalyticComb.weighted_bin_runs_moments(p_eff, q_eff, lmin, cur_len; mode=bgf_mode)
-        z_i = mom.std > 0 ? (obs_val - mom.mean) / mom.std : 0.0
+        std_w = sqrt(max(0.0, var_w))
+        z_i = std_w > 0 ? (obs_w - exp_w) / std_w : 0.0
         p_i = Distributions.ccdf(Distributions.Normal(0.0, 1.0), z_i)
 
-        push!(obs_vec, obs_val)
-        push!(exp_vec, mom.mean)
-        push!(var_vec, mom.var)
-        push!(std_vec, mom.std)
+        push!(obs_vec, obs_w)
+        push!(exp_vec, exp_w)
+        push!(var_vec, var_w)
+        push!(std_vec, std_w)
         push!(z_vec, z_i)
         push!(pval_vec, p_i)
     end
@@ -228,12 +374,15 @@ function rqa_moments_test(
     )
 
     return Dict{String, Any}(
-        "Window" => collect(window_range),
+        "Window" => win_range_eff,
         "Observed" => obs_vec,
         "Expected" => exp_vec,
         "Std" => std_vec,
         "ZScores" => z_vec,
         "PValues" => pval_vec,
-        "Global" => global_summary
+        "Global" => global_summary,
+        "NullModel" => String(null_model),
+        "Direction" => String(direction),
+        "MarkovParams" => mkv
     )
 end

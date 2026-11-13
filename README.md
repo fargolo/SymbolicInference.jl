@@ -44,8 +44,29 @@ fig = plot_rqa_moments(res; title_prefix="Noisy Sine Wave (DET points, lmin=3)")
 
 See the [full RQA Moments Vignette](docs/src/vignette_moments.md) for details.
 
-  
+### Colored-Noise Calibration, Hilbert Unit Cylinder & Dynamical Transitions
+
+Real oscillatory signals often suffer from autocorrelation false positives, exponential envelope decay, and non-stationary regime shifts. `SymbolicInference.jl` provides:
+
+- **1st-order Markov RQA Nulls & Vertical Laminarity (`LAM`):** `rqa_moments_test(...; null_model=:markov, direction=:vertical)` calibrates run statistics to empirical transition persistence `(p00, p01, p10, p11)` instead of i.i.d. Bernoulli trials.
+- **Damping-Invariant Phase Embedding & Discretization:** `compute_quarter_period_delay`, `hilbert_unit_cylinder`, `encode_quadrant_symbols`, `encode_ordinal_symbols`, `extract_phase_runs`, and exact motif testing (`symbolic_word_test`).
+- **Multimode Beating, Coupled Coincidence & Pole Scans:** `rqa_resonance_beating_test`, time-slide calibrated `cross_coincidence_test`, and `sliding_pole_scan` tracking generating-function singularities along non-stationary trajectories.
+
+![AR(1) Markov Calibration and Hilbert Unit-Cylinder RP](docs/src/assets/vignette_markov_hilbert.png)
+![Sliding Pole Scan Across Dynamical Lock-In](docs/src/assets/vignette_pole_scan_beating.png)
+
+See the [Dynamical Systems & Pole Scans Vignette](docs/src/vignette_dynamical_systems.md) for full code and interpretation.
 
 ## Graphs  
+
+Symbolic trajectories and recurrence matrices form natural directed and undirected graphs analyzed with `AnalyticComb.jl` transfer-matrix generating functions:
+
+- **Symbolic Transition Networks (STNs):** `symbolic_transition_network` builds transition counts, stationary distribution, entropy rate, reciprocal dynamical zeta polynomial $\det(\mathbf{I} - z\mathbf{P})$, and topological entropy.
+- **Time-Reversal Irreversibility:** `cycle_asymmetry_test` evaluates exact analytical `AnalyticComb.transfer_matrix_moments` Z-scores of net cycle flux against a detailed-balance symmetrized Markov chain $\mathbf{P}_{\text{rev}}$.
+- **Recurrence Network Motifs:** `recurrence_network_motifs` extracts closed walks $\text{Tr}(\mathbf{A}^2), \text{Tr}(\mathbf{A}^3), \text{Tr}(\mathbf{A}^4)$, triangles & global transitivity vs. Erdős–Rényi baselines, topological entropy, and `random_mapping_moments` state-space attractor baselines.
+
+![Symbolic Transition Networks and Recurrence Network Transitivity](docs/src/assets/vignette_graphs_stn.png)
+
+See the [Graphs & Symbolic Transition Networks Vignette](docs/src/vignette_graphs_networks.md) for worked examples.
 
 ## Genomics  

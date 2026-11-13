@@ -17,6 +17,8 @@ makedocs(;
     pages=[
         "Home" => "index.md",
         "RQA Moments Vignette" => "vignette_moments.md",
+        "Dynamical Systems & Pole Scans" => "vignette_dynamical_systems.md",
+        "Graphs & Transition Networks" => "vignette_graphs_networks.md",
     ],
 )
 
