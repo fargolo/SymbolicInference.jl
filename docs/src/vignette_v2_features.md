@@ -4,6 +4,12 @@ CurrentModule = SymbolicInference
 
 # Vignette: v2.0 — Saddle-Point Tails, Cyclostationary Nulls, Streaming RQA & Persistence Landscapes
 
+> **Plain-Language Overview — What's New in `v2.0` and Why It Matters**
+>
+> When analyzing real-world recordings—like decades of daily weather, heartbeats, or DNA—scientists want to know whether a striking pattern is a **genuine discovery** or just **coincidence**. Standard tools stumble on four everyday realities: (1) **rare extremes** break the bell-curve approximation, (2) **seasons** make winter behave differently from summer, (3) **long recordings** (tens of thousands of points) blow up computer memory, and (4) choosing a single "closeness" cutoff can hide true cycles.
+>
+> `SymbolicInference.jl v2.0` solves all four mathematically—computing exact rare-event probabilities in milliseconds, accounting for repeating seasonal cycles, streaming through 25,000+ data points in a fraction of a second, and scanning across all thresholds at once to spotlight real rhythms above background noise.
+
 Building on Chapters **V.6**, **VIII.9**, and **IX.5–IX.10** of Flajolet & Sedgewick (*Analytic Combinatorics*, 2009), `SymbolicInference.jl v2.0` (powered by `AnalyticComb.jl v2.1`) eliminates four major bottlenecks of classical nonlinear time-series inference:
 
 | Challenge | Classical Limitation | `SymbolicInference.jl v2.0` Solution |

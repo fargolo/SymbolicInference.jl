@@ -81,7 +81,7 @@ Building on Chapters V.6, VIII.9, and IX.5–IX.10 of Flajolet & Sedgewick (*Ana
 
 ![SymbolicInference.jl v2.0 Features](docs/src/assets/vignette_v2_features.png)
 
-See the [v2.0 Saddle-Point, Periodic-Markov & Persistence Vignette](docs/src/vignette_v2_features.md) for worked examples.
+See the [v2.0 Saddle-Point, Periodic-Markov & Persistence Vignette](docs/src/vignette_v2_features.md) and the [Paleoclimate & Modern Climate Vignette (Greenland NGRIP & NOAA Niño 3.4)](docs/src/vignette_climate_paleoclimate.md) for worked examples.
 
 ## Genomics
 

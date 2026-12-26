@@ -21,6 +21,7 @@ makedocs(;
         "Graphs & Transition Networks" => "vignette_graphs_networks.md",
         "Vertebrate Limb DNA Frequencies" => "vignette_dna_frequencies.md",
         "v2.0: Saddle-Point, Periodic & Persistence" => "vignette_v2_features.md",
+        "Paleoclimate & Modern Climate (NGRIP & ENSO)" => "vignette_climate_paleoclimate.md",
     ],
 )
 
