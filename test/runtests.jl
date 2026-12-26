@@ -253,3 +253,130 @@ end
     @test isfinite(rn_per.topological_entropy)
     @test rn_per.random_mapping_baseline.expected_cyclic_nodes > 0
 end
+
+@testset "v2.0: Saddle-Point Tails, Periodic-Markov, Streaming RQA, Covariance & Persistence" begin
+    rng = MersenneTwister(2026)
+
+    # 1. Sparse RecurrenceMatrix extraction matches dense Matrix bit-for-bit (diagonal & vertical)
+    t_sp = collect(0:0.35:(2π * 8))
+    x_sp = sin.(t_sp) .+ 0.35 .* randn(rng, length(t_sp))
+    rm_sp = RecurrenceMatrix(x_sp, 0.55)
+    mat_dense = Matrix(rm_sp)
+
+    r_sp_diag = rqa_moments_test(rm_sp; lmin=3, window_range=collect(1:15), null_model=:markov, tail_method=:saddlepoint)
+    r_dn_diag = rqa_moments_test(mat_dense; lmin=3, window_range=collect(1:15), null_model=:markov, tail_method=:saddlepoint)
+    @test r_sp_diag["Observed"] == r_dn_diag["Observed"]
+    @test isapprox(r_sp_diag["Expected"], r_dn_diag["Expected"]; atol=1e-10)
+    @test isapprox(r_sp_diag["PValues"], r_dn_diag["PValues"]; rtol=1e-10)
+    @test all(isfinite, r_sp_diag["LogPValues"])
+    @test all(x -> 0.0 <= x <= 1.0, r_sp_diag["ChernoffBounds"])
+    @test isfinite(r_sp_diag["Global"].log_p_value)
+
+    r_sp_vert = rqa_moments_test(rm_sp; lmin=3, window_range=collect(5:35), direction=:vertical, theiler=2, null_model=:markov, tail_method=:saddlepoint)
+    r_dn_vert = rqa_moments_test(mat_dense; lmin=3, window_range=collect(5:35), direction=:vertical, theiler=2, null_model=:markov, tail_method=:saddlepoint)
+    @test r_sp_vert["Observed"] == r_dn_vert["Observed"]
+    @test isapprox(r_sp_vert["Expected"], r_dn_vert["Expected"]; atol=1e-10)
+    @test isapprox(r_sp_vert["PValues"], r_dn_vert["PValues"]; rtol=1e-10)
+
+    # 2. Matrix-free streaming_rqa_moments_test exact match + large-N (N = 25,000) scalability
+    str_match = streaming_rqa_moments_test(x_sp, 0.55; lmin=3, window_range=collect(1:15), null_model=:markov, tail_method=:saddlepoint)
+    @test str_match["Observed"] == r_sp_diag["Observed"]
+    @test isapprox(str_match["Expected"], r_sp_diag["Expected"]; atol=1e-10)
+    @test isapprox(str_match["Global"].z_score, r_sp_diag["Global"].z_score; atol=1e-10)
+
+    # Streaming with fixed_rate and N = 25,000 (would require ~5 GB dense!)
+    x_long = randn(rng, 25_000)
+    str_long = streaming_rqa_moments_test(x_long; fixed_rate=0.15, lmin=3, window_range=collect(1:10), null_model=:markov, tail_method=:saddlepoint)
+    @test 0.10 < str_long["RecurrenceRate"] < 0.20
+    @test isfinite(str_long["Global"].z_score) && abs(str_long["Global"].z_score) < 4.0
+    @test isfinite(str_long["Global"].log_p_value)
+
+    # Streaming cross-recurrence check
+    str_cross = streaming_rqa_moments_test(x_sp, 0.55; data2=x_sp, lmin=3, window_range=collect(1:10), null_model=:markov)
+    @test str_cross["Observed"] == r_sp_diag["Observed"][1:10]
+
+    # 3. Cyclostationary :periodic_markov calibration on a 12-month seasonal binary matrix
+    # Synthetic 12-month seasonal persistence: winter (months 1..4) high persistence, summer (7..10) low persistence
+    n_seas = 480
+    M_seas = zeros(Int, n_seas, n_seas)
+    for w in 1:10
+        state = 0
+        for t in 1:(n_seas - w)
+            mo = mod1(t, 12)
+            p11_m = mo <= 4 ? 0.88 : (mo <= 8 ? 0.15 : 0.45)
+            p01_m = mo <= 4 ? 0.55 : (mo <= 8 ? 0.08 : 0.25)
+            state = state == 1 ? (rand(rng) < p11_m ? 1 : 0) : (rand(rng) < p01_m ? 1 : 0)
+            M_seas[t, t + w] = state
+        end
+    end
+    res_per = rqa_moments_test(M_seas; lmin=3, window_range=collect(1:10),
+                               null_model=:periodic_markov, period=12, tail_method=:saddlepoint)
+    @test res_per["NullModel"] == "periodic_markov"
+    @test res_per["MarkovParams"].period == 12
+    @test abs(res_per["Global"].z_score) < 3.5
+    @test isfinite(res_per["Global"].p_value)
+
+    # 4. Cross-window Bartlett covariance correction
+    n_ar2 = 350
+    x_ar2 = zeros(Float64, n_ar2)
+    for t in 2:n_ar2
+        x_ar2[t] = 0.88 * x_ar2[t - 1] + sqrt(1.0 - 0.88^2) * randn(rng)
+    end
+    rm_ar2 = RecurrenceMatrix(StateSpaceSet(hcat(x_ar2[1:(n_ar2 - 4)], x_ar2[5:n_ar2])), 0.75)
+    r_nocov = rqa_moments_test(rm_ar2; lmin=3, window_range=collect(2:20), null_model=:markov, cov_correction=:none)
+    r_bart = rqa_moments_test(rm_ar2; lmin=3, window_range=collect(2:20), null_model=:markov, cov_correction=:bartlett)
+    @test r_bart["CovCorrection"] == "bartlett"
+    @test r_bart["Global"].cov_inflation_factor >= 1.0
+    @test r_bart["Global"].var >= r_nocov["Global"].var
+
+    # Verify Bartlett correction preserves strong signal detection on noisy sine wave
+    r_sin_bart = rqa_moments_test(rm_sp; lmin=3, window_range=collect(1:20), null_model=:iid, cov_correction=:bartlett)
+    @test r_sin_bart["Global"].z_score > 3.0
+
+    # 5. Saddle-point tails in symbolic_word_test (large-n :iid + :markov) and cycle_asymmetry_test
+    big_syms = rand(rng, 1:4, 5_000)
+    wt_big = symbolic_word_test(big_syms, [1, 2, 3, 4]; alphabet_size=4, null_model=:iid, tail_method=:auto)
+    @test wt_big.tail_method == :saddlepoint
+    @test isfinite(wt_big.log_p_value) && 0.0 <= wt_big.p_value <= 1.0
+    @test 0.0 <= wt_big.chernoff_bound <= 1.0
+
+    wt_mkv_sp = symbolic_word_test(big_syms, [1, 2, 3]; alphabet_size=4, null_model=:markov, tail_method=:saddlepoint)
+    @test wt_mkv_sp.tail_method == :saddlepoint
+    @test isfinite(wt_mkv_sp.log_p_value) && 0.0 <= wt_mkv_sp.p_value <= 1.0
+
+    # Driven irreversible cycle -> extreme finite log_p_flux via saddlepoint
+    syms_drv2 = Int[]
+    st2 = 1
+    for _ in 1:400
+        push!(syms_drv2, st2)
+        st2 = rand(rng) < 0.85 ? mod1(st2 + 1, 4) : mod1(st2 - 1, 4)
+    end
+    asy_sp = cycle_asymmetry_test(syms_drv2, [1, 2, 3, 4]; tail_method=:saddlepoint)
+    @test asy_sp.tail_method == :saddlepoint
+    @test isfinite(asy_sp.log_p_flux) && asy_sp.log_p_flux < -30.0
+    @test asy_sp.p_flux < 1e-10
+    @test asy_sp.chernoff_bound >= asy_sp.p_flux * 0.25
+
+    # 6. Markov-calibrated Recurrence Persistence Scan & Landscape Plotting (tda.jl)
+    t_p = collect(0:0.4:(2π * 6))
+    x_per_tda = sin.(t_p) .+ 0.35 .* randn(rng, length(t_p))
+    scan_tda = recurrence_persistence_scan(
+        x_per_tda;
+        rr_range=collect(0.10:0.10:0.40),
+        window_range=collect(1:20),
+        lmin=2,
+        null_model=:markov,
+        tail_method=:saddlepoint
+    )
+    @test size(scan_tda.z_matrix) == (4, 20)
+    @test size(scan_tda.p_matrix) == (4, 20)
+    @test length(scan_tda.lifespans) == 20
+    # Period ~ 2pi / 0.4 ~ 15.7 samples -> lags 14..17 must show significant persistence!
+    @test maximum(scan_tda.max_z_by_window[14:17]) > 2.5
+    @test maximum(scan_tda.lifespans[14:17]) > 0.0
+
+    fig_land = plot_persistence_landscape(scan_tda; title_prefix="Noisy Sine Persistence")
+    @test fig_land !== nothing
+    fig_bar = persistence_barcode(x_per_tda; range=collect(0.15:0.15:0.45), n_windows=10, null_model=:markov, method=:moments)
+    @test fig_bar !== nothing
+end

@@ -6,6 +6,7 @@ using AnalyticComb
 using Distributions
 using LinearAlgebra
 using Random
+using SparseArrays
 
 using Colors
 using CairoMakie
@@ -19,11 +20,12 @@ include("dynamical_tests.jl")
 include("graphs.jl")
 
 
-export rec_matrix_probs, rec_matrix_motifs, rqa_moments_test, plot_rqa_moments,
+export rec_matrix_probs, rec_matrix_motifs, rqa_moments_test, streaming_rqa_moments_test, plot_rqa_moments,
         extract_recurrences, plot_motifs, 
         extract_recurrences_cross , plot_motifs_cross ,
         extract_recurrences_joint , plot_motifs_joint ,
         persistence_motifs, persistence_barcode,
+        recurrence_persistence_scan, plot_persistence_landscape,
         compute_quarter_period_delay, hilbert_unit_cylinder,
         encode_quadrant_symbols, encode_ordinal_symbols,
         extract_phase_runs, symbolic_word_test,

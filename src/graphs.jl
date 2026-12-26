@@ -103,7 +103,8 @@ end
 """
     cycle_asymmetry_test(syms::AbstractVector{<:Integer},
                          cycle::AbstractVector{<:Integer};
-                         lag::Int=1, m::Int=maximum(syms))
+                         lag::Int=1, m::Int=maximum(syms),
+                         tail_method::Symbol=:auto)
 
 Test **time-reversal asymmetry** (non-equilibrium irreversibility / directed
 circulation) on a Symbolic Transition Network for a cycle `cycle`
@@ -113,18 +114,23 @@ circulation) on a Symbolic Transition Network for a cycle `cycle`
 Constructs the exact detailed-balance reversible Markov null
 ``\\mathbf{P}_{\\text{rev}}`` by row-normalizing the symmetrized flux matrix
 ``\\mathbf{W}_{\\text{sym}} = \\frac{1}{2}(\\mathbf{C} + \\mathbf{C}^T)``,
-then uses `AnalyticComb.transfer_matrix_moments` to compute:
-1. The exact analytical null mean (`0.0`) and finite-sample variance of the net
-   signed transition flux ``\\Delta J_c = N_{\\text{edges}}(c) - N_{\\text{edges}}(c_{\\text{rev}})``.
+then uses `AnalyticComb.transfer_matrix_moments` and `AnalyticComb.saddlepoint_pval_from_cgf`
+to compute:
+1. The exact analytical null mean (`0.0`), finite-sample variance, and saddle-point / large-deviation
+   two-sided ``p``-value (when `tail_method=:auto` or `:saddlepoint`, or Gaussian when `:gaussian`)
+   of the net signed transition flux ``\\Delta J_c = N_{\\text{edges}}(c) - N_{\\text{edges}}(c_{\\text{rev}})``.
 2. Exact analytical moments and Z-scores for full-cycle closed word occurrences
    ``c`` and ``c_{\\text{rev}}`` under ``\\mathbf{P}_{\\text{rev}}``.
 
-Returns a named tuple `(cycle_word, reverse_word, obs_edge_fwd, obs_edge_rev, net_edge_flux, expected_flux, std_flux, z_flux, p_flux, obs_word_fwd, obs_word_rev, expected_word, std_word, z_word_fwd, z_word_rev, P, P_rev)`.
+Returns a named tuple `(cycle_word, reverse_word, obs_edge_fwd, obs_edge_rev, net_edge_flux, expected_flux, std_flux, z_flux, p_flux, log_p_flux, p_flux_gaussian, chernoff_bound, rate_function, obs_word_fwd, obs_word_rev, expected_word, std_word, z_word_fwd, z_word_rev, P, P_rev, tail_method)`.
 """
 function cycle_asymmetry_test(syms::AbstractVector{<:Integer},
                               cycle::AbstractVector{<:Integer};
-                              lag::Int=1, m::Int=maximum(syms))
+                              lag::Int=1, m::Int=maximum(syms),
+                              tail_method::Symbol=:auto)
     length(cycle) >= 2 || throw(ArgumentError("Cycle must have at least 2 states"))
+    tail_method in (:auto, :saddlepoint, :gaussian) ||
+        throw(ArgumentError("tail_method must be :auto, :saddlepoint, or :gaussian"))
     closed_word = (length(cycle) >= 2 && cycle[1] == cycle[end]) ?
                   Int.(collect(cycle)) :
                   vcat(Int.(collect(cycle)), [Int(cycle[1])])
@@ -173,7 +179,49 @@ function cycle_asymmetry_test(syms::AbstractVector{<:Integer},
     end
     std_flux = sqrt(max(var_flux, 0.0))
     z_flux = std_flux > 1e-12 ? (net_edge_flux - exp_flux) / std_flux : 0.0
-    p_flux = 2.0 * ccdf(Normal(0.0, 1.0), abs(z_flux))
+    p_flux_gauss = 2.0 * ccdf(Normal(0.0, 1.0), abs(z_flux))
+    log_p_gauss = min(0.0, log(2.0) + AnalyticComb._norm_log_ccdf(abs(z_flux)))
+
+    use_sp = (tail_method == :auto || tail_method == :saddlepoint) && std_flux > 1e-12 && !isempty(subchains)
+    p_flux = p_flux_gauss
+    log_p_flux = log_p_gauss
+    chernoff_bound = exp(-0.5 * z_flux * z_flux)
+    rate_function = 0.5 * z_flux * z_flux
+    eff_tail = :gaussian
+
+    if use_sp
+        f_ones = ones(Float64, m)
+        len_counts = Dict{Int, Int}()
+        for sc in subchains
+            nt = length(sc) - 1
+            len_counts[nt] = get(len_counts, nt, 0) + 1
+        end
+        unique_lens = collect(len_counts)
+        log_zns = Vector{Float64}(undef, length(unique_lens))
+        for (idx, (nt, _)) in enumerate(unique_lens)
+            v0, ls0 = AnalyticComb._eval_homogeneous_log_M(P_rev, M_flux, pi_rev, f_ones, nt, 0.0, 2)
+            c0z = Float64(AnalyticComb.TaylorSeries.getcoeff(v0, 0))
+            log_zns[idx] = (isfinite(ls0) && c0z > 0.0) ? (ls0 + log(c0z)) : -Inf
+        end
+
+        cgf_flux = function (th::Float64)
+            ord = th == 0.0 ? 3 : 2
+            K0 = 0.0; K1 = 0.0; K2 = 0.0; K3 = 0.0
+            for (idx, (nt, mult)) in enumerate(unique_lens)
+                vt, lst = AnalyticComb._eval_homogeneous_log_M(P_rev, M_flux, pi_rev, f_ones, nt, th, ord)
+                c = AnalyticComb._extract_cgf_from_taylor(vt, lst, log_zns[idx])
+                mf = Float64(mult)
+                K0 += mf * c.K; K1 += mf * c.K1; K2 += mf * c.K2; K3 += mf * c.K3
+            end
+            return (K = K0, K1 = K1, K2 = K2, K3 = K3)
+        end
+        sp = AnalyticComb.saddlepoint_pval_from_cgf(cgf_flux, net_edge_flux; tail=:twosided, discrete=true)
+        p_flux = sp.p_value
+        log_p_flux = sp.log_p_value
+        chernoff_bound = sp.chernoff_bound
+        rate_function = sp.rate_function
+        eff_tail = :saddlepoint
+    end
 
     # Full closed-word occurrence counts and exact reversible Markov moments
     obs_word_fwd = 0
@@ -203,6 +251,10 @@ function cycle_asymmetry_test(syms::AbstractVector{<:Integer},
         std_flux = std_flux,
         z_flux = z_flux,
         p_flux = p_flux,
+        log_p_flux = log_p_flux,
+        p_flux_gaussian = p_flux_gauss,
+        chernoff_bound = chernoff_bound,
+        rate_function = rate_function,
         obs_word_fwd = obs_word_fwd,
         obs_word_rev = obs_word_rev,
         expected_word = exp_word,
@@ -210,7 +262,8 @@ function cycle_asymmetry_test(syms::AbstractVector{<:Integer},
         z_word_fwd = z_word_fwd,
         z_word_rev = z_word_rev,
         P = stn.P,
-        P_rev = P_rev
+        P_rev = P_rev,
+        tail_method = eff_tail
     )
 end
 

@@ -1,7 +1,7 @@
 name = "SymbolicInference"
 uuid = "0c4721b3-3133-403d-859d-6fdff663af57"
 authors = ["fargolo <felipe.c.argolo@protonmail.com> and contributors"]
-version = "1.0.4"
+version = "2.0.0"
 
 [deps]
 AnalyticComb = "8a73a7cf-268c-4a55-9a00-18d79986516d"
@@ -11,10 +11,11 @@ Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 RecurrenceAnalysis = "639c3291-70d9-5ea2-8c5b-839eba1ee399"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 StatsBase = "2913bbd2-ae8a-5f71-8c99-4fb6c76f3a91"
 
 [compat]
-AnalyticComb = "2.0"
+AnalyticComb = "2.1"
 CairoMakie = "0.12, 0.15"
 Colors = "0.12, 0.13"
 Distributions = "0.25, 1"

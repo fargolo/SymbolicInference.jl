@@ -479,17 +479,21 @@ end
 """
     symbolic_word_test(syms::AbstractVector{<:Integer}, pattern::AbstractVector{<:Integer};
                        alphabet_size::Int=maximum(syms), null_model::Symbol=:iid,
-                       overlapping::Bool=true, probs=nothing, trans_matrix=nothing)
+                       overlapping::Bool=true, probs=nothing, trans_matrix=nothing,
+                       tail_method::Symbol=:auto)
 
 Test the statistical significance of an arbitrary symbolic word/motif `pattern` inside a
 1D symbolic sequence `syms` over alphabet `1:alphabet_size`:
 
 - `null_model=:iid`: Uses Guibas–Odlyzko autocorrelation polynomials (`AnalyticComb.pattern_occurrences_moments`
-  and exact finite-sample `AnalyticComb.pattern_pval`).
-- `null_model=:markov`: Constructs an exact KMP–Markov transfer matrix (`AnalyticComb.transfer_matrix_moments`)
-  calibrated to the empirical (or supplied `trans_matrix`) 1st-order transition probabilities.
+  and exact finite-sample `AnalyticComb.pattern_pval`, or ``O((m+k)^3 \\log n)`` `AnalyticComb.pattern_saddlepoint_pval`
+  for large sequences / `tail_method=:saddlepoint`).
+- `null_model=:markov`: Constructs an exact KMP–Markov transfer matrix (`AnalyticComb.pattern_markov_automaton`)
+  calibrated to the empirical (or supplied `trans_matrix`) 1st-order transition probabilities,
+  with exact saddle-point / Lugannani–Rice tails (`tail_method=:auto` or `:saddlepoint`) or Gaussian tails (`:gaussian`).
 
-Returns a `NamedTuple`: `(observed, expected, var, std, z_score, p_value, p_value_exact, null_model)`.
+Returns a `NamedTuple`:
+`(observed, expected, var, std, z_score, p_value, log_p_value, p_value_analytic, chernoff_bound, rate_function, null_model, tail_method)`.
 """
 function symbolic_word_test(
     syms::AbstractVector{<:Integer},
@@ -498,9 +502,12 @@ function symbolic_word_test(
     null_model::Symbol=:iid,
     overlapping::Bool=true,
     probs=nothing,
-    trans_matrix=nothing
+    trans_matrix=nothing,
+    tail_method::Symbol=:auto
 )
     null_model in (:iid, :markov) || error("'null_model' must be :iid or :markov")
+    tail_method in (:auto, :exact, :saddlepoint, :gaussian) ||
+        error("'tail_method' must be :auto, :exact, :saddlepoint, or :gaussian")
     n = length(syms)
     obs = _count_pattern_occurrences(syms, pattern; overlapping=overlapping)
 
@@ -510,10 +517,48 @@ function symbolic_word_test(
         else
             Float64.(probs)
         end
+        # Fast transfer-matrix/saddlepoint path for large n or explicit :saddlepoint
+        use_sp = tail_method == :saddlepoint || (tail_method == :auto && (n > 400 || obs > 50))
+        if use_sp
+            sp = AnalyticComb.pattern_saddlepoint_pval(pattern, p_vec, obs, n; overlapping=overlapping, tail=:upper)
+            return (
+                observed = Float64(obs),
+                expected = sp.mean,
+                var = sp.var,
+                std = sp.std,
+                z_score = sp.z_score,
+                p_value = sp.p_value,
+                log_p_value = sp.log_p_value,
+                p_value_analytic = sp.p_gaussian,
+                chernoff_bound = sp.chernoff_bound,
+                rate_function = sp.rate_function,
+                null_model = :iid,
+                tail_method = :saddlepoint
+            )
+        end
+
         mom = AnalyticComb.pattern_occurrences_moments(pattern, p_vec, n; overlapping=overlapping)
         z = mom.std > 0 ? (obs - mom.mean) / mom.std : 0.0
         p_norm = Distributions.ccdf(Distributions.Normal(0.0, 1.0), z)
+        lp_norm = AnalyticComb._norm_log_ccdf(z)
+        if tail_method == :gaussian
+            return (
+                observed = Float64(obs),
+                expected = mom.mean,
+                var = mom.var,
+                std = mom.std,
+                z_score = z,
+                p_value = p_norm,
+                log_p_value = lp_norm,
+                p_value_analytic = p_norm,
+                chernoff_bound = z > 0 ? exp(-0.5 * z * z) : 1.0,
+                rate_function = z > 0 ? 0.5 * z * z : 0.0,
+                null_model = :iid,
+                tail_method = :gaussian
+            )
+        end
         p_exact = AnalyticComb.pattern_pval(pattern, p_vec, obs, n; overlapping=overlapping)
+        sp_bound = AnalyticComb.pattern_saddlepoint_pval(pattern, p_vec, obs, n; overlapping=overlapping, tail=:upper)
         return (
             observed = Float64(obs),
             expected = mom.mean,
@@ -521,8 +566,12 @@ function symbolic_word_test(
             std = mom.std,
             z_score = z,
             p_value = p_exact,
+            log_p_value = p_exact > 0.0 ? log(p_exact) : sp_bound.log_p_value,
             p_value_analytic = p_norm,
-            null_model = :iid
+            chernoff_bound = sp_bound.chernoff_bound,
+            rate_function = sp_bound.rate_function,
+            null_model = :iid,
+            tail_method = :exact
         )
     else
         P = if trans_matrix === nothing
@@ -534,18 +583,41 @@ function symbolic_word_test(
         else
             Float64.(trans_matrix)
         end
-        mom = _markov_pattern_moments(P, pattern, n; overlapping=overlapping)
-        z = mom.std > 0 ? (obs - mom.mean) / mom.std : 0.0
-        p_norm = Distributions.ccdf(Distributions.Normal(0.0, 1.0), z)
-        return (
-            observed = Float64(obs),
-            expected = mom.mean,
-            var = mom.var,
-            std = mom.std,
-            z_score = z,
-            p_value = p_norm,
-            p_value_analytic = p_norm,
-            null_model = :markov
-        )
+        if tail_method == :gaussian
+            mom = _markov_pattern_moments(P, pattern, n; overlapping=overlapping)
+            z = mom.std > 0 ? (obs - mom.mean) / mom.std : 0.0
+            p_norm = Distributions.ccdf(Distributions.Normal(0.0, 1.0), z)
+            lp_norm = AnalyticComb._norm_log_ccdf(z)
+            return (
+                observed = Float64(obs),
+                expected = mom.mean,
+                var = mom.var,
+                std = mom.std,
+                z_score = z,
+                p_value = p_norm,
+                log_p_value = lp_norm,
+                p_value_analytic = p_norm,
+                chernoff_bound = z > 0 ? exp(-0.5 * z * z) : 1.0,
+                rate_function = z > 0 ? 0.5 * z * z : 0.0,
+                null_model = :markov,
+                tail_method = :gaussian
+            )
+        else
+            sp = AnalyticComb.pattern_saddlepoint_pval(pattern, P, obs, n; overlapping=overlapping, tail=:upper)
+            return (
+                observed = Float64(obs),
+                expected = sp.mean,
+                var = sp.var,
+                std = sp.std,
+                z_score = sp.z_score,
+                p_value = sp.p_value,
+                log_p_value = sp.log_p_value,
+                p_value_analytic = sp.p_gaussian,
+                chernoff_bound = sp.chernoff_bound,
+                rate_function = sp.rate_function,
+                null_model = :markov,
+                tail_method = :saddlepoint
+            )
+        end
     end
 end

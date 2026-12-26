@@ -69,4 +69,24 @@ Symbolic trajectories and recurrence matrices form natural directed and undirect
 
 See the [Graphs & Symbolic Transition Networks Vignette](docs/src/vignette_graphs_networks.md) for worked examples.
 
-## Genomics  
+### v2.0: Saddle-Point Large Deviations, Cyclostationary Nulls, Streaming RQA & Persistence Landscapes
+
+Building on Chapters V.6, VIII.9, and IX.5–IX.10 of Flajolet & Sedgewick (*Analytic Combinatorics*), `v2.0` adds:
+
+- **Saddle-Point / Large-Deviation Exact Tail $p$-Values ($O(1)$ in $n$):** `tail_method=:saddlepoint` (default in `:auto`) computes exponentially accurate Lugannani–Rice tail probabilities, finite `log_p_value`s without floating-point underflow, and Cramér–Legendre Chernoff bounds across `rqa_moments_test`, `symbolic_word_test`, and `cycle_asymmetry_test`.
+- **Cyclostationary (Periodic-Markov) Nulls:** `rqa_moments_test(...; null_model=:periodic_markov, period=12)` calibrates persistence against periodically modulated transition probabilities (e.g., annual/diurnal climate seasonality or 3-bp DNA codon frames) using monodromy transfer matrices.
+- **Zero-Densification Sparse & Matrix-Free Streaming RQA:** `rqa_moments_test` extracts diagonals and vertical columns directly from sparse `RecurrenceMatrix` storage without dense $O(N^2)$ conversion, while `streaming_rqa_moments_test(data, epsilon; ...)` runs analytical RQA in $O(N)$ memory for long climate, EEG, or genomic series ($N \ge 50{,}000$).
+- **Cross-Window Bartlett Covariance Calibration:** `cov_correction=:bartlett` (or `:auto` for external reference nulls) adjusts global aggregated variance for cross-diagonal run-indicator correlation, reporting `var_indep` alongside `cov_inflation_factor`.
+- **Markov-Calibrated Recurrence Persistence Landscapes:** `recurrence_persistence_scan` and `plot_persistence_landscape` compute birth–death persistence intervals and $Z$-score heatmaps across recurrence-rate filtrations under `:iid`, `:markov`, or `:periodic_markov` nulls.
+
+![SymbolicInference.jl v2.0 Features](docs/src/assets/vignette_v2_features.png)
+
+See the [v2.0 Saddle-Point, Periodic-Markov & Persistence Vignette](docs/src/vignette_v2_features.md) for worked examples.
+
+## Genomics
+
+See the [Vertebrate Limb DNA Frequencies Vignette](docs/src/vignette_dna_frequencies.md) for real GRCh38 `HOXD13`, `SOX9`, and `SHH` ZRS motif calibration (`:iid` vs. `:markov`), dinucleotide CpG-deamination cycle asymmetry, 3-bp Voss RQA codon combs, and locus-wide dominant pole scans.
+
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for the multi-stage development and empirical scientific analysis plan (including climate & paleoclimate benchmarks and `v3.0` Flajolet & Sedgewick extensions).

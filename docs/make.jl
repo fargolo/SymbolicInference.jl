@@ -19,6 +19,8 @@ makedocs(;
         "RQA Moments Vignette" => "vignette_moments.md",
         "Dynamical Systems & Pole Scans" => "vignette_dynamical_systems.md",
         "Graphs & Transition Networks" => "vignette_graphs_networks.md",
+        "Vertebrate Limb DNA Frequencies" => "vignette_dna_frequencies.md",
+        "v2.0: Saddle-Point, Periodic & Persistence" => "vignette_v2_features.md",
     ],
 )
 
